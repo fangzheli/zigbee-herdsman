@@ -33,6 +33,8 @@ interface WaitressMatcher {
     transactionSequenceNumber?: number;
     clusterID: number;
     commandIdentifier: number;
+    /** Set by waitFor(): the wait also ends on a default response (to this command ID, or to any when undefined). */
+    defaultRsp?: {commandId: number | undefined};
 }
 
 export class BLZAdapter extends Adapter {
@@ -811,6 +813,7 @@ export class BLZAdapter extends Adapter {
         clusterID: number,
         commandIdentifier: number,
         timeout: number,
+        defaultRsp?: {commandId: number | undefined},
     ): {start: () => {promise: Promise<ZclPayload>}; cancel: () => void} {
         const waiter = this.waitress.waitFor(
             {
@@ -819,6 +822,7 @@ export class BLZAdapter extends Adapter {
                 clusterID,
                 commandIdentifier,
                 transactionSequenceNumber,
+                defaultRsp,
             },
             timeout,
         );
@@ -834,9 +838,14 @@ export class BLZAdapter extends Adapter {
         transactionSequenceNumber: number | undefined,
         clusterID: number,
         commandIdentifier: number,
+        defaultRspCommandId: number | undefined,
         timeout: number,
     ): {promise: Promise<ZclPayload>; cancel: () => void} {
-        const waiter = this.waitForInternal(networkAddress, endpoint, transactionSequenceNumber, clusterID, commandIdentifier, timeout);
+        // Adapter.waitFor passes defaultRspCommandId before timeout. Without this parameter the timeout
+        // arrived as undefined, so every wait (a firmware update's first step included) expired at once.
+        const waiter = this.waitForInternal(networkAddress, endpoint, transactionSequenceNumber, clusterID, commandIdentifier, timeout, {
+            commandId: defaultRspCommandId,
+        });
 
         return {cancel: waiter.cancel, promise: waiter.start().promise};
     }
@@ -850,13 +859,22 @@ export class BLZAdapter extends Adapter {
     }
 
     private waitressValidator(payload: ZclPayload, matcher: WaitressMatcher): boolean {
+        const header = payload.header;
+        if (!header) {
+            return false;
+        }
+        // Same rule as Adapter.zclWaitressValidator: the second-last byte of a default response is the command it answers.
+        const isDefaultRsp =
+            matcher.defaultRsp !== undefined &&
+            header.frameControl.frameType === Zcl.FrameType.GLOBAL &&
+            header.commandIdentifier === Zcl.Foundation.defaultRsp.ID &&
+            (matcher.defaultRsp.commandId === undefined || payload.data[payload.data.byteLength - 2] === matcher.defaultRsp.commandId);
         return Boolean(
-            payload.header &&
-                (!matcher.address || payload.address === matcher.address) &&
+            (!matcher.address || payload.address === matcher.address) &&
                 payload.endpoint === matcher.endpoint &&
-                (!matcher.transactionSequenceNumber || payload.header.transactionSequenceNumber === matcher.transactionSequenceNumber) &&
+                (!matcher.transactionSequenceNumber || header.transactionSequenceNumber === matcher.transactionSequenceNumber) &&
                 payload.clusterID === matcher.clusterID &&
-                matcher.commandIdentifier === payload.header.commandIdentifier,
+                (matcher.commandIdentifier === header.commandIdentifier || isDefaultRsp),
         );
     }
 }

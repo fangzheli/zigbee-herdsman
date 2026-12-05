@@ -5,6 +5,7 @@ import {BlzStatus} from "../../../../src/adapter/blz/driver/types/named";
 import {BlzApsFrame} from "../../../../src/adapter/blz/driver/types/struct";
 import type {AdapterOptions, NetworkOptions, TransportOptions} from "../../../../src/adapter/tstype";
 import * as ZSpec from "../../../../src/zspec";
+import * as Zcl from "../../../../src/zspec/zcl";
 import * as Zdo from "../../../../src/zspec/zdo";
 
 vi.mock("../../../../src/adapter/blz/driver/driver");
@@ -342,6 +343,78 @@ describe("BLZ Adapter", () => {
             });
 
             expect(callback).toHaveBeenCalled();
+        });
+    });
+
+    describe("Waiting for a ZCL command", () => {
+        const OTA_CLUSTER_ID = 0x0019;
+        const QUERY_NEXT_IMAGE_REQUEST_ID = 0x01;
+        const IMAGE_NOTIFY_ID = 0x00;
+
+        const incoming = (message: Buffer, sender = 0x1234): void => {
+            const apsFrame = new BlzApsFrame();
+            apsFrame.profileId = ZSpec.HA_PROFILE_ID;
+            apsFrame.clusterId = OTA_CLUSTER_ID;
+            apsFrame.sourceEndpoint = 1;
+            apsFrame.destinationEndpoint = 1;
+
+            driverMock.on.mock.calls.find((call) => call[0] === "incomingMessage")?.[1]({apsFrame, message, sender, lqi: 255});
+        };
+
+        // Arguments in the order Adapter.waitFor declares them: the default response's command ID comes before the timeout.
+        const waitForQueryNextImage = (timeout: number): ReturnType<BLZAdapter["waitFor"]> =>
+            adapter.waitFor(
+                0x1234,
+                1,
+                Zcl.FrameType.SPECIFIC,
+                Zcl.Direction.CLIENT_TO_SERVER,
+                undefined,
+                OTA_CLUSTER_ID,
+                QUERY_NEXT_IMAGE_REQUEST_ID,
+                IMAGE_NOTIFY_ID,
+                timeout,
+            );
+
+        it("keeps waiting for the given timeout and resolves with the command", async () => {
+            vi.useFakeTimers();
+            const waiter = waitForQueryNextImage(60000);
+
+            vi.advanceTimersByTime(30000);
+            // cluster-specific, client to server, TSN 0x10, queryNextImageRequest
+            incoming(Buffer.from([0x01, 0x10, QUERY_NEXT_IMAGE_REQUEST_ID, 0x00, 0x33, 0x12, 0x01, 0x00, 0x14, 0x00, 0x00, 0x00]));
+
+            await expect(waiter.promise).resolves.toMatchObject({clusterID: OTA_CLUSTER_ID, address: 0x1234, endpoint: 1});
+        });
+
+        it("times out after the given timeout", async () => {
+            vi.useFakeTimers();
+            const waiter = waitForQueryNextImage(5000);
+            const outcome = waiter.promise.then(
+                () => "resolved",
+                (error: Error) => error.message,
+            );
+
+            vi.advanceTimersByTime(4999);
+            // a command from another device does not end the wait
+            incoming(Buffer.from([0x01, 0x10, QUERY_NEXT_IMAGE_REQUEST_ID, 0x00, 0x33, 0x12, 0x01, 0x00, 0x14, 0x00, 0x00, 0x00]), 0x4321);
+            vi.advanceTimersByTime(1);
+
+            expect(await outcome).toContain("after 5000ms");
+        });
+
+        it("resolves with a default response to the command that was sent", async () => {
+            vi.useFakeTimers();
+            const waiter = waitForQueryNextImage(60000);
+
+            // global, default response disabled, TSN 0x12, defaultRsp to another command: ignored
+            incoming(Buffer.from([0x10, 0x12, Zcl.Foundation.defaultRsp.ID, 0x05, 0x81]));
+            // global, default response disabled, TSN 0x11, defaultRsp to imageNotify
+            incoming(Buffer.from([0x10, 0x11, Zcl.Foundation.defaultRsp.ID, IMAGE_NOTIFY_ID, 0x81]));
+
+            const payload = await waiter.promise;
+
+            expect(payload.header?.commandIdentifier).toBe(Zcl.Foundation.defaultRsp.ID);
+            expect(payload.header?.transactionSequenceNumber).toBe(0x11);
         });
     });
 
