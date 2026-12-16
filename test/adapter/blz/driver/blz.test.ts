@@ -166,6 +166,14 @@ describe("BLZ Driver", () => {
             expect(getValue).toHaveBeenCalledWith(BlzValueId.BLZ_VALUE_ID_BLZ_VERSION);
             expect(blz.version).toEqual({product: 1, major: "1", minor: "2", patch: "3", build: "0"});
         });
+
+        it("getVersion accepts the one-byte BLZ version of firmware 20250823", async () => {
+            vi.spyOn(blz, "getValue").mockResolvedValue(Buffer.from([1]));
+
+            await blz.getVersion();
+
+            expect(blz.version).toEqual({product: 1, major: "1", minor: "0", patch: "0", build: "0"});
+        });
     });
 
     describe("Event handling", () => {

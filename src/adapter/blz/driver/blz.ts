@@ -541,9 +541,10 @@ export class Blz extends EventEmitter {
         // Do not read BLZ_VALUE_ID_STACK_VERSION here: on firmware 3R_BL702_20250823_1 that request is answered and
         // then the NCP hangs and is rebooted by its watchdog about 4 s later, and this runs at start-up and every 30 s.
         const verInfo = await this.getValue(BlzValueId.BLZ_VALUE_ID_BLZ_VERSION);
-        const [major, afterMajor] = uint8_t.deserialize(uint8_t, verInfo);
-        const [minor, afterMinor] = uint8_t.deserialize(uint8_t, afterMajor);
-        const [patch] = uint8_t.deserialize(uint8_t, afterMinor);
+        // Firmware 3R_BL702_20250823_1 returns a single byte (major), newer builds return 3 bytes: missing parts are 0.
+        const major = verInfo[0] ?? 0;
+        const minor = verInfo[1] ?? 0;
+        const patch = verInfo[2] ?? 0;
         const vers = `${major}.${minor}.${patch}`;
         logger.debug(`BLZ version: ${vers}`, NS);
         this.version = {
