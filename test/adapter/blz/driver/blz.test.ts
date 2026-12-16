@@ -156,6 +156,16 @@ describe("BLZ Driver", () => {
             const result = await blz.getValue(BlzValueId.BLZ_VALUE_ID_STACK_VERSION);
             expect(result).toEqual(mockValue);
         }, 10000); // Increase timeout for this test
+
+        it("getVersion reads the BLZ version and never the stack version", async () => {
+            const getValue = vi.spyOn(blz, "getValue").mockResolvedValue(Buffer.from([1, 2, 3]));
+
+            await blz.getVersion();
+
+            expect(getValue).toHaveBeenCalledTimes(1);
+            expect(getValue).toHaveBeenCalledWith(BlzValueId.BLZ_VALUE_ID_BLZ_VERSION);
+            expect(blz.version).toEqual({product: 1, major: "1", minor: "2", patch: "3", build: "0"});
+        });
     });
 
     describe("Event handling", () => {
